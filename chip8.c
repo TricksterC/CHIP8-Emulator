@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "SDL.h"
+#include "SDL_audio.h"
 #include "SDL_events.h"
 #include "SDL_keycode.h"
 #include "SDL_log.h"
@@ -16,6 +17,8 @@
 typedef struct {
   SDL_Window *window;
   SDL_Renderer *renderer;
+  SDL_AudioSpec want, have;
+  SDL_AudioDeviceID dev;
 } sdl_t;
 
 // Emulator configuration object
@@ -85,6 +88,14 @@ bool init_sdl(sdl_t *sdl, const config_t config){
   if(!sdl -> renderer){
     SDL_Log("Could not create SDL renderer %s\n", SDL_GetError());
     return false;
+  }
+
+  sdl -> want = (SDL_AudioSpec){
+    .freq = 44100,             // 44100 hz "CD" quality
+    .format = AUDIO_S16LSB;    // Signed 16 bit little endian
+    .channels = 1;
+    .samples = 4096;
+    .callback = audio_callback;
   }
 
   return true; // Success 
