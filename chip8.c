@@ -30,6 +30,9 @@ typedef struct{
   uint32_t scale_factor;      // Amount to scale a CHIP-8 pixel by ex. 20x will be a 20x larger window
   bool pixels_outlines;       // Draw pixels outlines, yes or no
   uint32_t insts_per_second;  // CHIP-8 CPU "clock rate" or hz
+  uint32_t square_wave_freq;  // Pitch of the beep in hz
+  uint32_t audio_sample_rate; // Audio samples per second
+  int16_t volume;             // Loudness of the beep, 0 - 32767
 } config_t;
 
 // Emulator states
@@ -66,8 +69,20 @@ typedef struct{
   instruction_t inst;   // Currently executing instruction
 } chip8_t;
 
+// SDL calls this whenever it needs more sound; fill the stream with a square wave
+void audio_callback(void *userdata, uint8_t *stream, int len){
+  const config_t *config = userdata;
+  int16_t *samples = (int16_t *)stream;   // Each sample is 16 bits (2 bytes)
+  static uint32_t sample_index = 0;       // Keeps its value between calls
+  const uint32_t half_period = config -> audio_sample_rate / config -> square_wave_freq / 2;
+
+  // len is in bytes, so there are len / 2 samples to fill
+  for(int i = 0; i < len / 2; i++)
+    samples[i] = ((sample_index++ / half_period) % 2) ? config -> volume : -config -> volume;
+}
+
 // Initialize SDL
-bool init_sdl(sdl_t *sdl, const config_t config){
+bool init_sdl(sdl_t *sdl, config_t *config){
   if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0){
     SDL_Log("Could not initialize SDL subsystems! %s\n", SDL_GetError());
     return false;
@@ -75,8 +90,8 @@ bool init_sdl(sdl_t *sdl, const config_t config){
   
   sdl -> window = SDL_CreateWindow("CHIP-8 Emulator", SDL_WINDOWPOS_CENTERED, 
                                   SDL_WINDOWPOS_CENTERED, 
-                                  config.window_width * config.scale_factor, 
-                                  config.window_height * config.scale_factor, 
+                                  config -> window_width * config -> scale_factor, 
+                                  config -> window_height * config -> scale_factor, 
                                   0);
 
   if(!sdl -> window){
@@ -91,11 +106,19 @@ bool init_sdl(sdl_t *sdl, const config_t config){
   }
 
   sdl -> want = (SDL_AudioSpec){
-    .freq = 44100,             // 44100 hz "CD" quality
-    .format = AUDIO_S16LSB;    // Signed 16 bit little endian
-    .channels = 1;
-    .samples = 4096;
-    .callback = audio_callback;
+    .freq = config -> audio_sample_rate, // 44100 hz "CD" quality
+    .format = AUDIO_S16LSB,    // Signed 16 bit little endian
+    .channels = 1,             // Mono
+    .samples = 512,            // Buffer size, about 12ms of sound
+    .callback = audio_callback,
+    .userdata = config,        // Passed to audio_callback
+  };
+
+  // Open the default output device; it starts out paused (silent)
+  sdl -> dev = SDL_OpenAudioDevice(NULL, 0, &sdl -> want, &sdl -> have, 0);
+  if(sdl -> dev == 0){
+    SDL_Log("Could not open an audio device %s\n", SDL_GetError());
+    return false;
   }
 
   return true; // Success 
@@ -112,6 +135,9 @@ bool set_config_from_args(config_t *config, const int argc, char **argv){
     .scale_factor = 20,      // Default resolution will be 1280x640
     .pixels_outlines = true, // Draw pixels outlines by default
     .insts_per_second = 500, // Number of instructions to emulate in 1 second (clock rate of CPU)
+    .square_wave_freq = 440, // Middle A
+    .audio_sample_rate = 44100,
+    .volume = 3000,
   };
 
   // Override defaults from passed in arguments
@@ -184,6 +210,7 @@ bool init_chip8(chip8_t *chip8, const char *rom_name){
 
 // Final Cleanup
 void final_cleanup(const sdl_t sdl){
+  SDL_CloseAudioDevice(sdl.dev);
   SDL_DestroyRenderer(sdl.renderer);
   SDL_DestroyWindow(sdl.window);
   SDL_Quit(); // Shut down SDL subsytems
@@ -989,15 +1016,14 @@ void emulate_instruction(chip8_t *chip8, const config_t config){
 }
 
 // Update CHIP-8 delay and sound timers every 60hz
-void update_timers(chip8_t *chip8){
+void update_timers(const sdl_t sdl, chip8_t *chip8){
   if(chip8 -> delay_timer > 0) chip8 -> delay_timer--;
   if(chip8 -> sound_timer > 0){
     chip8 -> sound_timer--;
-    // TODO: Play sound
+    SDL_PauseAudioDevice(sdl.dev, 0); // Play sound
   }
-
   else{
-    // TOD0: Stop playing sound
+    SDL_PauseAudioDevice(sdl.dev, 1); // Stop playing sound
   }
 
 }
@@ -1017,7 +1043,7 @@ int main(int argc,char **argv){
 
   // Initialize SDL
   sdl_t sdl = {0};
-  if (!init_sdl(&sdl, config)) exit(EXIT_FAILURE);
+  if (!init_sdl(&sdl, &config)) exit(EXIT_FAILURE);
 
   // Initialize CHIP-8 Machine
   chip8_t chip8 = {0};
@@ -1034,7 +1060,10 @@ int main(int argc,char **argv){
   while(chip8.state != QUIT){
     // Handle user input
     handle_input(&chip8);
-    if (chip8.state == PAUSED) continue;
+    if (chip8.state == PAUSED){
+      SDL_PauseAudioDevice(sdl.dev, 1); // Don't keep beeping while paused
+      continue;
+    }
 
     // Get time before running instructions 
     const uint64_t start_frame_time = SDL_GetPerformanceCounter();
@@ -1056,7 +1085,7 @@ int main(int argc,char **argv){
     update_screen(sdl, config, chip8);
     
     // Update delay and sound timers every 60hz 
-    update_timers(&chip8);
+    update_timers(sdl, &chip8);
   }
 
   // Final cleanup
