@@ -170,6 +170,9 @@ bool init_chip8(chip8_t *chip8, const char *rom_name){
     0xF0, 0x80, 0xF0, 0x80, 0x80, // F
   };
 
+  // Wipe the whole machine, so nothing is left over after a reset
+  memset(chip8, 0, sizeof(chip8_t));
+
   // Load font
   memcpy(&chip8 -> ram[0], font, sizeof(font));
 
@@ -304,6 +307,11 @@ void handle_input(chip8_t *chip8){
               chip8 -> state = RUNNING; // RESUMED
               puts("====== RESUMED ======");
             }
+            break;
+
+          case SDLK_EQUALS:
+            // '=' Key; Reset the current ROM
+            init_chip8(chip8, chip8 -> rom_name);
             break;
           
           // Map QWERTY keys to CHIP-8 Keypad 
@@ -1062,6 +1070,7 @@ int main(int argc,char **argv){
     handle_input(&chip8);
     if (chip8.state == PAUSED){
       SDL_PauseAudioDevice(sdl.dev, 1); // Don't keep beeping while paused
+      SDL_Delay(16);                    // Sleep so the loop doesn't hog the CPU
       continue;
     }
 
